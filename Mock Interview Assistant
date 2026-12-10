@@ -1,0 +1,335 @@
+import os
+import re
+import json
+import datetime
+from typing import List, Dict, Any
+
+import nltk
+import numpy as np
+import pandas as pd
+from nltk.tokenize import word_tokenize
+from nltk.corpus import stopwords
+from nltk.stem import WordNetLemmatizer
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.linear_model import LogisticRegression
+
+# ==============================================================================
+# 1. NLTK RESOURCE SETUP
+# ==============================================================================
+for pkg in ["punkt", "punkt_tab", "stopwords", "wordnet"]:
+    nltk.download(pkg, quiet=True)
+
+
+# ==============================================================================
+# 2. NO-DATABASE STORAGE: DICTIONARIES & JSON FILES
+# ==============================================================================
+QUESTION_BANK_FILE = "mock_interview_questions.json"
+PROGRESS_HISTORY_FILE = "interview_progress_history.json"
+SESSION_REPORT_CSV = "mock_interview_report.csv"
+
+DEFAULT_QUESTION_BANK: Dict[str, List[Dict[str, Any]]] = {
+    "AI & Data Science": [
+        {
+            "id": "DS-01",
+            "difficulty": "Beginner",
+            "question": "What is the difference between supervised and unsupervised learning?",
+            "ideal_answer": (
+                "Supervised learning trains models on labeled input-output pairs to predict outcomes such as "
+                "classification and regression. Unsupervised learning finds hidden patterns or clusters in "
+                "unlabeled data using techniques like K-means clustering and dimensionality reduction."
+            ),
+            "key_concepts": ["labeled", "unlabeled", "classification", "regression", "clustering"]
+        },
+        {
+            "id": "DS-02",
+            "difficulty": "Intermediate",
+            "question": "How do you handle missing values and outliers during data preprocessing in Pandas?",
+            "ideal_answer": (
+                "Missing values can be handled by dropping incomplete rows or imputing with mean, median, or mode "
+                "depending on distribution. Outliers are detected using IQR or Z-score methods and treated via "
+                "capping, transformation, or domain-informed filtering."
+            ),
+            "key_concepts": ["imputation", "median", "mean", "iqr", "outlier", "preprocessing"]
+        },
+        {
+            "id": "DS-03",
+            "difficulty": "Intermediate",
+            "question": "Explain overfitting in machine learning and two ways to prevent it.",
+            "ideal_answer": (
+                "Overfitting occurs when a model memorizes training noise and performs poorly on unseen test data. "
+                "It can be prevented using cross-validation, regularization techniques like L1 and L2, pruning, "
+                "dropout, or increasing training data."
+            ),
+            "key_concepts": ["generalization", "training", "unseen", "regularization", "cross-validation"]
+        },
+        {
+            "id": "DS-04",
+            "difficulty": "Advanced",
+            "question": "What is TF-IDF in Natural Language Processing, and how does it work?",
+            "ideal_answer": (
+                "TF-IDF stands for Term Frequency-Inverse Document Frequency. It measures how important a word is "
+                "to a document relative to a corpus by multiplying term frequency with the inverse log of document "
+                "frequency, downweighting common words."
+            ),
+            "key_concepts": ["term frequency", "inverse document frequency", "corpus", "weights", "nlp"]
+        },
+        {
+            "id": "DS-05",
+            "difficulty": "Advanced",
+            "question": "When would you prioritize Recall over Precision in a classification model?",
+            "ideal_answer": (
+                "Recall should be prioritized when false negatives carry a high cost, such as medical disease "
+                "screening or fraud detection, where missing positive cases is far worse than raising false alarms."
+            ),
+            "key_concepts": ["false negatives", "precision", "sensitivity", "medical", "fraud"]
+        }
+    ]
+}
+
+
+def load_or_create_question_bank() -> Dict[str, List[Dict[str, Any]]]:
+    """Stores and loads mock interview questions in JSON without a database."""
+    if not os.path.exists(QUESTION_BANK_FILE):
+        with open(QUESTION_BANK_FILE, "w", encoding="utf-8") as f:
+            json.dump(DEFAULT_QUESTION_BANK, f, indent=2)
+    with open(QUESTION_BANK_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ==============================================================================
+# 3. NLP TEXT PREPROCESSOR (NLTK)
+# ==============================================================================
+class NLPResponseAnalyzer:
+    """Cleans, tokenizes, and lemmatizes candidate responses using NLTK."""
+
+    def __init__(self):
+        self.stop_words = set(stopwords.words("english"))
+        self.lemmatizer = WordNetLemmatizer()
+
+    def preprocess(self, text: str) -> str:
+        text = text.lower()
+        text = re.sub(r"[^a-z0-9\s\-]", " ", text)
+        tokens = word_tokenize(text)
+        cleaned_tokens = [
+            self.lemmatizer.lemmatize(tok)
+            for tok in tokens
+            if tok.isalnum() and tok not in self.stop_words and len(tok) > 1
+        ]
+        return " ".join(cleaned_tokens)
+
+    def check_concept_coverage(self, candidate_text: str, key_concepts: List[str]) -> Dict[str, Any]:
+        lower_ans = candidate_text.lower()
+        matched = [kw for kw in key_concepts if kw.lower() in lower_ans]
+        missing = [kw for kw in key_concepts if kw.lower() not in lower_ans]
+        coverage_pct = (len(matched) / len(key_concepts) * 100) if key_concepts else 100.0
+        return {
+            "matched": matched,
+            "missing": missing,
+            "coverage_pct": round(coverage_pct, 1)
+        }
+
+
+# ==============================================================================
+# 4. MACHINE LEARNING SCORING & READINESS ENGINE (SCIKIT-LEARN)
+# ==============================================================================
+class InterviewEvaluatorML:
+    """Evaluates answer similarity via TF-IDF + Cosine Similarity and predicts readiness via Logistic Regression."""
+
+    def __init__(self, nlp_analyzer: NLPResponseAnalyzer):
+        self.nlp = nlp_analyzer
+        self.readiness_model = self._train_readiness_classifier()
+
+    def _train_readiness_classifier(self) -> LogisticRegression:
+        """Trains a lightweight Scikit-learn Logistic Regression model on synthetic benchmark features:
+        Features: [semantic_similarity_score, concept_coverage_score, normalized_word_count]
+        Labels: 1 = Interview Ready, 0 = Needs Practice
+        """
+        X_train = np.array([
+            [0.85, 0.90, 0.95],
+            [0.78, 0.80, 0.85],
+            [0.72, 0.75, 0.80],
+            [0.65, 0.70, 0.75],
+            [0.55, 0.50, 0.60],
+            [0.42, 0.40, 0.50],
+            [0.30, 0.25, 0.35],
+            [0.18, 0.15, 0.20],
+        ])
+        y_train = np.array([1, 1, 1, 1, 0, 0, 0, 0])
+        clf = LogisticRegression()
+        clf.fit(X_train, y_train)
+        return clf
+
+    def score_answer(self, candidate_answer: str, ideal_answer: str, key_concepts: List[str]) -> Dict[str, Any]:
+        if not candidate_answer.strip():
+            return {
+                "semantic_similarity": 0.0,
+                "concept_coverage": 0.0,
+                "final_score_100": 0.0,
+                "matched_keywords": [],
+                "missing_keywords": key_concepts,
+                "feedback": "No answer provided. Attempt every question by defining the core concept and giving an example."
+            }
+
+        clean_cand = self.nlp.preprocess(candidate_answer)
+        clean_ideal = self.nlp.preprocess(ideal_answer)
+
+        # TF-IDF Vectorization & Cosine Similarity via Scikit-learn
+        vectorizer = TfidfVectorizer()
+        tfidf_matrix = vectorizer.fit_transform([clean_ideal, clean_cand])
+        sim_score = float(cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:2])[0][0])
+
+        concept_info = self.nlp.check_concept_coverage(candidate_answer, key_concepts)
+        concept_ratio = concept_info["coverage_pct"] / 100.0
+        word_count = len(candidate_answer.split())
+        length_factor = min(word_count / 25.0, 1.0)
+
+        # Weighted composite score out of 100
+        composite = (0.50 * sim_score + 0.35 * concept_ratio + 0.15 * length_factor) * 100
+        composite = round(min(composite, 100.0), 1)
+
+        if composite >= 75:
+            feedback = "Strong response! Clear explanation covering core technical concepts."
+        elif composite >= 50:
+            feedback = f"Good start, but try incorporating key terms like: {', '.join(concept_info['missing'][:3])}."
+        else:
+            feedback = f"Needs improvement. Review the ideal structure and include concepts such as: {', '.join(concept_info['missing'])}."
+
+        return {
+            "semantic_similarity": round(sim_score * 100, 1),
+            "concept_coverage": concept_info["coverage_pct"],
+            "final_score_100": composite,
+            "matched_keywords": concept_info["matched"],
+            "missing_keywords": concept_info["missing"],
+            "feedback": feedback
+        }
+
+    def predict_readiness(self, avg_sim: float, avg_cov: float, avg_words: float) -> Dict[str, Any]:
+        features = np.array([[avg_sim / 100.0, avg_cov / 100.0, min(avg_words / 25.0, 1.0)]])
+        prob = float(self.readiness_model.predict_proba(features)[0][1]) * 100
+        label = "READY FOR INTERVIEW" if prob >= 60.0 else "NEEDS MORE PRACTICE"
+        return {
+            "readiness_probability": round(prob, 1),
+            "status": label
+        }
+
+
+# ==============================================================================
+# 5. PANDAS ANALYTICS & PROGRESS TRACKING OVER TIME
+# ==============================================================================
+class MockInterviewAssistant:
+    """Orchestrates the mock interview, evaluates responses, and tracks multi-session progress with Pandas."""
+
+    def __init__(self, candidate_name: str, domain: str = "AI & Data Science"):
+        self.candidate_name = candidate_name
+        self.domain = domain
+        self.question_bank = load_or_create_question_bank()
+        self.nlp = NLPResponseAnalyzer()
+        self.ml_evaluator = InterviewEvaluatorML(self.nlp)
+
+    def conduct_session(self, provided_answers: Dict[str, str] = None) -> pd.DataFrame:
+        questions = self.question_bank.get(self.domain, [])
+        session_records = []
+
+        print("\n" + "=" * 75)
+        print(f"   AI MOCK INTERVIEW SESSION | Candidate: {self.candidate_name} | Track: {self.domain}")
+        print("=" * 75)
+
+        for idx, item in enumerate(questions, start=1):
+            print(f"\nQ{idx} [{item['difficulty']}]: {item['question']}")
+            if provided_answers and item["id"] in provided_answers:
+                ans = provided_answers[item["id"]]
+                print(f"Candidate Answer: {ans}")
+            else:
+                ans = input("Your Answer: ").strip()
+
+            eval_res = self.ml_evaluator.score_answer(ans, item["ideal_answer"], item["key_concepts"])
+            print(f"  -> Score: {eval_res['final_score_100']}/100 (Similarity: {eval_res['semantic_similarity']}%, Concepts: {eval_res['concept_coverage']}%)")
+            print(f"  -> Feedback: {eval_res['feedback']}")
+
+            session_records.append({
+                "Session_Date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "Candidate": self.candidate_name,
+                "Question_ID": item["id"],
+                "Difficulty": item["difficulty"],
+                "Question": item["question"],
+                "Candidate_Answer": ans,
+                "Word_Count": len(ans.split()),
+                "Similarity_Pct": eval_res["semantic_similarity"],
+                "Concept_Coverage_Pct": eval_res["concept_coverage"],
+                "Final_Score": eval_res["final_score_100"],
+                "Actionable_Feedback": eval_res["feedback"]
+            })
+
+        df_session = pd.DataFrame(session_records)
+        self._update_tracking_history(df_session)
+        return df_session
+
+    def _update_tracking_history(self, df_session: pd.DataFrame) -> None:
+        # Save detailed CSV report via Pandas
+        df_session.to_csv(SESSION_REPORT_CSV, index=False, encoding="utf-8")
+
+        avg_score = round(float(df_session["Final_Score"].mean()), 1)
+        avg_sim = round(float(df_session["Similarity_Pct"].mean()), 1)
+        avg_cov = round(float(df_session["Concept_Coverage_Pct"].mean()), 1)
+        avg_words = round(float(df_session["Word_Count"].mean()), 1)
+
+        readiness = self.ml_evaluator.predict_readiness(avg_sim, avg_cov, avg_words)
+
+        history = []
+        if os.path.exists(PROGRESS_HISTORY_FILE):
+            with open(PROGRESS_HISTORY_FILE, "r", encoding="utf-8") as f:
+                try:
+                    history = json.load(f)
+                except json.JSONDecodeError:
+                    history = []
+
+        history.append({
+            "session_number": len(history) + 1,
+            "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "candidate": self.candidate_name,
+            "domain": self.domain,
+            "average_score": avg_score,
+            "readiness_probability": readiness["readiness_probability"],
+            "readiness_status": readiness["status"]
+        })
+
+        with open(PROGRESS_HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(history, f, indent=2)
+
+        # Display Pandas Analytics & Progress Tracking Table
+        df_history = pd.DataFrame(history)
+        print("\n" + "=" * 75)
+        print("PERFORMANCE SUMMARY & PROGRESS TRACKING OVER TIME (PANDAS)")
+        print("=" * 75)
+        print(f"Overall Session Score     : {avg_score} / 100")
+        print(f"ML Readiness Prediction   : {readiness['status']} ({readiness['readiness_probability']}% confidence)")
+        print("\nScore Breakdown by Difficulty:")
+        print(df_session.groupby("Difficulty")["Final_Score"].mean().round(1).to_string())
+        print("\nHistorical Session Progress Log:")
+        print(df_history[["session_number", "timestamp", "average_score", "readiness_status"]].to_string(index=False))
+        print("=" * 75)
+        print(f"[SAVED] Detailed session report -> '{SESSION_REPORT_CSV}'")
+        print(f"[SAVED] Progress tracking log  -> '{PROGRESS_HISTORY_FILE}'")
+
+
+# ==============================================================================
+# 6. MAIN EXECUTION
+# ==============================================================================
+if __name__ == "__main__":
+    print("AI Mock Interview Assistant (Python | NLTK | Scikit-learn | Pandas)")
+    mode = input("Press [Enter] for automated demo run, or type 'i' for interactive live interview: ").strip().lower()
+
+    assistant = MockInterviewAssistant(candidate_name="Indhuvarshini V (DAS015091)", domain="AI & Data Science")
+
+    if mode == "i":
+        assistant.conduct_session()
+    else:
+        sample_responses = {
+            "DS-01": "Supervised learning uses labeled datasets for classification and regression tasks, while unsupervised learning discovers hidden clusters in unlabeled data.",
+            "DS-02": "In Pandas, we handle missing values using fillna with mean or median imputation, and detect outliers using the IQR method during data preprocessing.",
+            "DS-03": "Overfitting happens when a model memorizes training data and fails to generalize on unseen data. Regularization and cross-validation prevent it.",
+            "DS-04": "TF-IDF calculates term frequency multiplied by inverse document frequency across a corpus to assign higher weights to important NLP words.",
+            "DS-05": "We prioritize recall over precision in medical diagnosis or fraud detection where false negatives are very costly."
+        }
+        assistant.conduct_session(provided_answers=sample_responses)
